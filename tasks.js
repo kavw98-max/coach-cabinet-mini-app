@@ -10,7 +10,7 @@ function leadCard(lead, today) {
   return row;
 }
 screens.profi = async (filter = 'waiting') => {
-  const data = await api('profi.list');
+  const data = await screenRead('profi.list');
   const list = filter === 'archive' ? data.archive : data.waiting;
   return group('stack', group('row', button('+ Заявка', () => go('profi-new'), 'primary')),
     group('row', button('Ожидают', () => go('profi'), filter !== 'archive' ? 'primary' : ''),
@@ -71,7 +71,7 @@ function dayBlock(title, list, item) {
   return list.length ? group('stack', el('h2', title), ...list.map(item)) : null;
 }
 screens.day = async () => {
-  const data = await api('day.get');
+  const data = await screenRead('day.get');
   const statusCounts = Object.entries(data.counts);
   const items = [
     dayBlock('Занятия сегодня · ' + shortDate(data.today), data.list, item => dayLesson(item)),

@@ -2,7 +2,7 @@ Object.assign(titles, { rink: 'Каток', 'rink-new': 'Новый каток',
   session: 'Сеанс', travel: 'Время на дорогу' });
 
 screens.rinks = async () => {
-  const rinks = await api('rinks.list');
+  const rinks = await screenRead('rinks.list');
   return group('stack', group('row', button('+ Каток', () => go('rink-new'), 'primary')),
     ...rinks.map(item => {
       const card = button(item.name, () => go('rink/' + item.id), 'list-item');
@@ -11,7 +11,7 @@ screens.rinks = async () => {
     }), !rinks.length && notice('Катки ещё не добавлены.'));
 };
 screens.rink = async (id, date) => {
-  const data = await api('rinks.get', { id, date });
+  const data = await screenRead('rinks.get', { id, date });
   const { rink, start, sessions } = data;
   const route = 'rink/' + id + '/';
   const error = group('stack');

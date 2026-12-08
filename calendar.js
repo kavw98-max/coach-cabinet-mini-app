@@ -93,7 +93,7 @@ function weekGrid(data, filter) {
   return scroll;
 }
 screens.week = async date => {
-  const data = await api('week.get', { date });
+  const data = await screenRead('week.get', { date });
   state.weekDate = data.start;
   const selected = field('Показывать сеансы', 'rink', 'select', state.sessionFilter || 'all', {
     choices: [['all', 'Все катки'], ['no', 'Не показывать'], ...data.rinks.map(rink => [rink.id, rink.name])]

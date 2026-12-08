@@ -8,7 +8,7 @@ const fullDate = value => value ? shortDate(value) + '.' + value.slice(0, 4) : '
 Object.assign(titles, { 'client-new': 'Новый клиент', client: 'Карточка клиента', 'client-edit': 'Редактировать клиента' });
 
 screens.clients = async (filter = '') => {
-  const clients = (await api('clients.list'))
+  const clients = (await screenRead('clients.list'))
     .map(client => ({ ...client, searchName: client.name.toLocaleLowerCase('ru') }))
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   const search = field('Поиск по имени', 'query', 'search', '', { placeholder: 'Имя клиента' });

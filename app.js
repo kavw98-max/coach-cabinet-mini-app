@@ -14,19 +14,15 @@ const state = { boot: null, requests: 0 };
 const cachedActions = new Set(['week.get', 'day.get', 'clients.list', 'rinks.list', 'rinks.get', 'profi.list', 'lessons.options', 'money.report']);
 const readActions = new Set([...cachedActions, 'bootstrap', 'navigation.get', 'clients.get', 'lessons.get', 'lessons.check',
   'debts.get', 'travel.get', 'profi.get', 'progress.get']);
-const navigationInputs = new Map([
-  ...['week.get', 'day.get', 'clients.list', 'profi.list', 'rinks.list', 'lessons.options'].map(action => [action, '{}']),
-  ['money.report', '{"period":"month"}']
-]);
-const navigationFreshFor = 25000;
-const navigationReuseFor = 180000;
+const prefetchActions = ['week.get', 'day.get', 'clients.list', 'profi.list', 'rinks.list', 'lessons.options', 'money.report'];
+const freshFor = 12000;
+const reuseFor = 180000;
+const maxCachedReads = 32;
 const needsBootstrap = new Set(['more', 'settings', 'client-new', 'profi-new', 'expense']);
 const cachedReads = new Map();
 const pendingReads = new Map();
 let readGeneration = 0;
-let navigationSnapshot;
-let pendingNavigation;
-let navigationUnavailable = false;
+let prefetchedGeneration = -1;
 let activeRender = 0;
 let renderedRoute = '';
 let mainHandler;
@@ -94,57 +90,74 @@ function invalidateReads() {
   readGeneration++;
   cachedReads.clear();
   pendingReads.clear();
-  navigationSnapshot = null;
-  pendingNavigation = null;
 }
 
 function resumeReads() {
-  cachedReads.clear();
-  if (navigationSnapshot) navigationSnapshot.freshUntil = 0;
+  for (const entry of cachedReads.values()) entry.until = 0;
 }
 
-function loadNavigation(quiet = false) {
-  if (pendingNavigation) return pendingNavigation;
+function readKey(action, payload) {
+  return action + ':' + JSON.stringify(payload);
+}
+
+function cacheRead(action, payload, data) {
+  const loadedAt = Date.now();
+  const entry = { data, loadedAt, until: loadedAt + freshFor };
+  const remember = key => {
+    cachedReads.delete(key);
+    if (cachedReads.size >= maxCachedReads) cachedReads.delete(cachedReads.keys().next().value);
+    cachedReads.set(key, entry);
+  };
+  remember(readKey(action, payload));
+  if (!payload.date && data?.start && (action === 'week.get' || action === 'rinks.get')) {
+    const key = readKey(action, { ...payload, date: data.start });
+    if (!pendingReads.has(key)) remember(key);
+  }
+}
+
+function prefetchSections() {
   const generation = readGeneration;
-  const request = requestApi('navigation.get', {}, quiet).then(data => {
-    if (generation !== readGeneration) return null;
-    const loadedAt = Date.now();
-    navigationSnapshot = { data, loadedAt, freshUntil: loadedAt + navigationFreshFor };
-    if (state.boot && data?.['week.get']?.today) state.boot.today = data['week.get'].today;
-    return data;
-  }).finally(() => {
-    if (pendingNavigation === request) pendingNavigation = null;
+  if (generation === prefetchedGeneration) return;
+  prefetchedGeneration = generation;
+  const requestTime = Date.now();
+  const sections = prefetchActions.map(action => ({
+    action, payload: action === 'money.report' ? { period: 'month' } : {}
+  })).filter(({ action, payload }) => {
+    const key = readKey(action, payload);
+    return !pendingReads.has(key) && !(cachedReads.get(key)?.until > requestTime);
   });
-  pendingNavigation = request;
-  return request;
+  if (!sections.length) return;
+  requestApi('navigation.get', { actions: sections.map(({ action }) => action) }, true)
+    .then(data => {
+      if (generation !== readGeneration) return;
+      for (const { action, payload } of sections) {
+        const key = readKey(action, payload);
+        if (data?.[action] !== undefined && !pendingReads.has(key) &&
+            !(cachedReads.get(key)?.loadedAt >= requestTime)) cacheRead(action, payload, data[action]);
+      }
+    }).catch(() => {});
 }
 
-function primaryRead(action, payload) {
-  const previous = navigationSnapshot;
-  const stored = previous?.data?.[action];
+function screenRead(action, payload = {}) {
+  const cached = cachedReads.get(readKey(action, payload));
   const now = Date.now();
-  if (stored !== undefined && now - previous.loadedAt < navigationReuseFor) {
-    if (now >= previous.freshUntil) {
-      const target = route().join('/');
-      const rendering = activeRender;
-      loadNavigation(true).then(data => {
-        const next = data?.[action];
-        if (next === undefined || action === 'lessons.options' || rendering !== activeRender ||
+  if (!cached || now - cached.loadedAt >= reuseFor) return readApi(action, payload);
+  if (cached.until <= now) {
+    const generation = readGeneration;
+    const rendering = activeRender;
+    const target = route().join('/');
+    readApi(action, payload, true).then(data => {
+      if (JSON.stringify(data) === JSON.stringify(cached.data)) return;
+      setTimeout(() => {
+        if (generation !== readGeneration || rendering !== activeRender ||
             target !== renderedRoute || target !== route().join('/')) return;
         const focused = document.activeElement;
         if (focused?.matches('input, select, textarea') && screen.contains(focused)) return;
-        if (JSON.stringify(next) !== JSON.stringify(stored)) render({ keepContent: true });
-      }).catch(() => {});
-    }
-    return Promise.resolve(stored);
+        render({ keepContent: true });
+      }, 0);
+    }).catch(() => {});
   }
-  return loadNavigation().then(data => (
-    data?.[action] === undefined ? readApi(action, payload) : data[action]
-  ), error => {
-    if (!['Действие недоступно.', 'Не удалось выполнить запрос. Попробуйте повторить.'].includes(error.message)) throw error;
-    navigationUnavailable = true;
-    return readApi(action, payload);
-  });
+  return Promise.resolve(cached.data);
 }
 
 function api(action, payload = {}) {
@@ -152,25 +165,18 @@ function api(action, payload = {}) {
     invalidateReads();
     return requestApi(action, payload).finally(invalidateReads);
   }
-  const defaults = navigationInputs.get(action);
-  const currentMonth = action === 'money.report' && payload.period === 'month' && payload.date === state.boot?.today;
-  if (!navigationUnavailable && defaults && (currentMonth || defaults === JSON.stringify(payload))) return primaryRead(action, payload);
   return readApi(action, payload);
 }
 
-function readApi(action, payload) {
-  const key = action + ':' + JSON.stringify(payload);
+function readApi(action, payload, quiet = false) {
+  const key = readKey(action, payload);
   const cached = cachedReads.get(key);
   if (cached && cached.until > Date.now()) return Promise.resolve(cached.data);
-  cachedReads.delete(key);
   if (pendingReads.has(key)) return pendingReads.get(key);
 
   const generation = readGeneration;
-  const pending = requestApi(action, payload).then(data => {
-    if (generation === readGeneration && cachedActions.has(action)) {
-      if (cachedReads.size >= 16) cachedReads.delete(cachedReads.keys().next().value);
-      cachedReads.set(key, { data, until: Date.now() + 12000 });
-    }
+  const pending = requestApi(action, payload, quiet).then(data => {
+    if (generation === readGeneration && cachedActions.has(action)) cacheRead(action, payload, data);
     return data;
   }).finally(() => {
     if (pendingReads.get(key) === pending) pendingReads.delete(key);
@@ -191,7 +197,9 @@ async function requestApi(action, payload, quiet = false) {
   try {
     const response = await fetch(API_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, initData: tg.initData, payload, bootstrap: !state.boot && action !== 'bootstrap' }),
+      body: JSON.stringify({ action, initData: tg.initData,
+        payload: action === 'week.get' ? { ...payload, summary: true } : payload,
+        bootstrap: !state.boot && action !== 'bootstrap' }),
       signal: controller?.signal
     });
     if (!response.ok) throw new Error('Сервер недоступен. Проверьте развёртывание Apps Script.');
@@ -201,6 +209,7 @@ async function requestApi(action, payload, quiet = false) {
       state.boot = action === 'bootstrap' ? result.data : result.bootstrap;
       if (!state.boot && action !== 'bootstrap') await api('bootstrap');
     }
+    if (state.boot && result.data?.today) state.boot.today = result.data.today;
     return result.data;
   } catch (error) {
     if (error.name === 'AbortError') throw new Error('Сервер отвечает слишком долго. Попробуйте ещё раз.');
@@ -311,6 +320,9 @@ async function render({ keepContent = false } = {}) {
       }
       const form = screen.querySelector('form[data-main-button]');
       if (form && tg?.initData) setMainButton(() => form.requestSubmit(), form.dataset.mainButton);
+      if (view && state.boot && !keepContent) requestAnimationFrame(() => {
+        if (request === activeRender) prefetchSections();
+      });
     }
   } catch (error) {
     if (request === activeRender && !keepContent) screen.replaceChildren(notice(error.message, render));

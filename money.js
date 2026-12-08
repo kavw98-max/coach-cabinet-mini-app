@@ -36,7 +36,7 @@ function breakdown(title, rows) {
     group('row money-line', el('span', item.name), el('strong', rubles(item.amount)))));
 }
 screens.money = async (period = 'month', date) => {
-  const report = await api('money.report', { period, date });
+  const report = await screenRead('money.report', { period, date });
   const end = dateTools.shift(report.end, -1);
   const label = period === 'month' ? monthLabel(report.start) : fullDate(report.start) + (period === 'week' ? ' — ' + fullDate(end) : '');
   const route = 'money/' + period + '/';
