@@ -44,10 +44,14 @@ screens.money = async (period = 'month', date) => {
     group('row', ...[['day', 'День'], ['week', 'Неделя'], ['month', 'Месяц']]
       .map(([id, title]) => button(title, () => go('money/' + id + '/' + (date || report.today)), id === period ? 'primary' : '')),
     group('row', button('‹', () => go(route + dateTools.shift(report.start, -1))), el('h2', label),
-      button('›', () => go(route + report.end)), button('+ Расход (дорога)', () => go('expense/' + (date || report.today)))),
+      button('›', () => go(route + report.end)), button('+ Ручной расход', () => go('expense/' + (date || report.today)))),
     group('money-kpis', ...[['Доход', report.income], ['Долги', report.debt], ['Расход', report.expense], ['Чистыми', report.net]]
       .map(([title, amount]) => group('panel stack', el('span', title, 'muted'),
         el('strong', rubles(amount), (title === 'Долги' && amount > 0) || amount < 0 ? 'danger' : ''))))),
+    report.travel && report.travel.automatic > 0 &&
+      el('p', 'Дорога по занятиям · ' + rubles(report.travel.automatic), 'muted'),
+    report.travel && report.travel.manual > 0 &&
+      el('p', 'Дорога по ручным записям · ' + rubles(report.travel.manual), 'muted'),
     !report.income && !report.debt && !report.expense && notice('За этот период операций нет.'),
     chart(report.months),
     report.clients.length > 0 && breakdown('По клиентам', report.clients),
@@ -55,7 +59,8 @@ screens.money = async (period = 'month', date) => {
 };
 screens.expense = date => {
   const form = el('form', null, 'stack');
-  form.append(field('Дата', 'date', 'date', date || state.boot.today, { required: true }), el('p', 'Категория · Дорога'),
+  form.append(field('Дата', 'date', 'date', date || state.boot.today, { required: true }),
+    el('p', 'За эту дату в отчёт пойдёт сумма ручных записей за дорогу.', 'muted'),
     field('Сумма, ₽', 'amount', 'number', '', { min: '.01', step: '.01', required: true }),
     field('Комментарий', 'comment', 'textarea', '', { maxLength: 500 }));
   return formActions(form, async values => {
