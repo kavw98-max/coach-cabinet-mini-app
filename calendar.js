@@ -154,7 +154,7 @@ function lessonForm(options, lesson, initialDate, initialTime) {
   let revision = 0;
   let timer;
   const conflictKey = data => JSON.stringify([data.client_id || '', data.date, data.start, data.rink_id]);
-  let checked = lesson ? conflictKey(values(form)) : '';
+  let checked = conflictKey(values(form));
   function showConflicts(result) {
     warning.replaceChildren(conflictText(result) || el('p', 'Предупреждений нет.', 'muted'));
   }
@@ -166,7 +166,10 @@ function lessonForm(options, lesson, initialDate, initialTime) {
     checked = key;
     const request = ++revision;
     clearTimeout(timer);
-    if ((!lesson && !data.client_id) || !data.date || !data.start || !data.rink_id) return warning.replaceChildren();
+    if (!lesson || !data.date || !data.start || !data.rink_id) {
+      warning.replaceChildren();
+      return;
+    }
     timer = setTimeout(async () => {
       if (!form.isConnected) return;
       try {
@@ -187,11 +190,12 @@ function lessonForm(options, lesson, initialDate, initialTime) {
     const data = { ...values, id: lesson?.id };
     let result = await api('lessons.save', data);
     while (result.conflicts?.length) {
+      if (!form.isConnected) return;
       warning.replaceChildren(conflictText(result.conflicts));
-      if (!await confirmAction('Есть предупреждения. Сохранить всё равно?')) return;
+      if (!await confirmAction('Есть предупреждения. Сохранить всё равно?') || !form.isConnected) return;
       result = await api('lessons.save', { ...data, confirmed: result.conflicts.join(',') });
     }
-    go('lesson/' + result.id);
+    if (form.isConnected) go('lesson/' + result.id);
   });
 }
 screens['lesson-new'] = async (date, time) => lessonForm(await api('lessons.options'), null, date, time);
