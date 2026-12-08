@@ -8,14 +8,15 @@ const fullDate = value => value ? shortDate(value) + '.' + value.slice(0, 4) : '
 Object.assign(titles, { 'client-new': 'Новый клиент', client: 'Карточка клиента', 'client-edit': 'Редактировать клиента' });
 
 screens.clients = async (filter = '') => {
-  const clients = await api('clients.list');
+  const clients = (await api('clients.list'))
+    .map(client => ({ ...client, searchName: client.name.toLocaleLowerCase('ru') }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   const search = field('Поиск по имени', 'query', 'search', '', { placeholder: 'Имя клиента' });
   const input = search.querySelector('input');
   const list = group('stack');
   const update = () => {
     const query = input.value.trim().toLocaleLowerCase('ru');
-    const matches = clients.filter(item => (!filter || item.status === filter) && item.name.toLocaleLowerCase('ru').includes(query))
-      .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    const matches = clients.filter(item => (!filter || item.status === filter) && item.searchName.includes(query));
     list.replaceChildren(...(matches.length ? matches.map(client => {
       const item = button(client.name, () => go('client/' + client.id), 'list-item' + (client.status === 'pause' ? ' paused-card' : ''));
       item.append(el('span', clientStatus[client.status] + (client.pause_return_date ? ' · возврат ' + fullDate(client.pause_return_date) : ''),
@@ -40,7 +41,7 @@ function clientContacts(client) {
     group('row', link('Telegram', telegram), link('WhatsApp', whatsapp), pixels && link('Позвонить', 'tel:+' + pixels)));
 }
 screens.client = async (id, tab = '') => {
-  const client = await api('clients.get', { id });
+  const client = await api('clients.get', { id, tab });
   const pairs = [[client.is_child && client.parent_name && 'Родитель', client.parent_name],
     [client.is_child && client.child_age !== '' && 'Возраст', client.child_age], ['Уровень', client.level],
     ['Цели', client.goals], ['Источник', client.source], ['Цена', rubles(client.price)],

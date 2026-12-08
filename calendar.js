@@ -153,22 +153,34 @@ function lessonForm(options, lesson, initialDate, initialTime) {
     dates, rink, price, warning);
   let revision = 0;
   let timer;
-  const reportConflicts = () => {
+  const conflictKey = data => JSON.stringify([data.client_id || '', data.date, data.start, data.rink_id]);
+  let checked = lesson ? conflictKey(values(form)) : '';
+  function showConflicts(result) {
+    warning.replaceChildren(conflictText(result) || el('p', 'Предупреждений нет.', 'muted'));
+  }
+  if (lesson) showConflicts(lesson.conflicts);
+  const reportConflicts = (force = false) => {
+    const data = values(form);
+    const key = conflictKey(data);
+    if (!force && checked === key) return;
+    checked = key;
     const request = ++revision;
     clearTimeout(timer);
-    const data = values(form);
-    if ((!lesson && !data.client_id) || !data.date || !data.start || !data.rink_id || data.price === '') return warning.replaceChildren();
+    if ((!lesson && !data.client_id) || !data.date || !data.start || !data.rink_id) return warning.replaceChildren();
     timer = setTimeout(async () => {
+      if (!form.isConnected) return;
       try {
-        const result = await api('lessons.check', { ...data, id: lesson?.id });
-        if (revision === request) warning.replaceChildren(conflictText(result) || el('p', 'Предупреждений нет.', 'muted'));
+        const result = await api('lessons.check', {
+          id: lesson?.id, client_id: data.client_id, date: data.date, start: data.start, rink_id: data.rink_id
+        });
+        if (revision === request) showConflicts(result);
       } catch (error) {
-        if (revision === request) showFailure(warning, error, reportConflicts);
+        if (revision === request) showFailure(warning, error, () => reportConflicts(true));
       }
     }, 250);
   };
-  form.addEventListener('input', reportConflicts);
-  reportConflicts();
+  form.addEventListener('input', () => reportConflicts());
+  form.addEventListener('change', () => reportConflicts());
   return formActions(form, async values => {
     ++revision;
     clearTimeout(timer);
@@ -184,8 +196,9 @@ function lessonForm(options, lesson, initialDate, initialTime) {
 }
 screens['lesson-new'] = async (date, time) => lessonForm(await api('lessons.options'), null, date, time);
 screens['lesson-edit'] = async id => {
-  const [options, lesson] = await Promise.all([api('lessons.options'), api('lessons.get', { id })]);
-  return lessonForm(options, lesson);
+  const data = await api('lessons.get', { id, edit: true });
+  if (data.options) return lessonForm(data.options, data.lesson);
+  return lessonForm(await api('lessons.options'), data);
 };
 screens.lesson = async id => {
   const lesson = await api('lessons.get', { id });

@@ -10,7 +10,14 @@ const tabs = [
 const titles = Object.fromEntries([...tabs.map(([id, label]) => [id, label]), ['settings', 'Настройки'],
   ['rinks', 'Катки'], ['money', 'Деньги'], ['profi-new', 'Новая заявка']]);
 const screens = {};
-const state = { boot: null, requests: 0, route: '' };
+const state = { boot: null, requests: 0 };
+const cachedActions = new Set(['week.get', 'day.get', 'clients.list', 'rinks.list', 'rinks.get', 'profi.list', 'lessons.options', 'money.report']);
+const readActions = new Set([...cachedActions, 'bootstrap', 'clients.get', 'lessons.get', 'lessons.check',
+  'debts.get', 'travel.get', 'profi.get', 'progress.get']);
+const needsBootstrap = new Set(['more', 'settings', 'client-new', 'profi-new', 'expense']);
+const cachedReads = new Map();
+const pendingReads = new Map();
+let readGeneration = 0;
 let activeRender = 0;
 let mainHandler;
 
@@ -73,28 +80,75 @@ function confirmAction(text) {
     else resolve(window.confirm(text));
   });
 }
-async function api(action, payload = {}) {
+function invalidateReads() {
+  readGeneration++;
+  cachedReads.clear();
+  pendingReads.clear();
+}
+
+function api(action, payload = {}) {
+  if (!readActions.has(action)) {
+    invalidateReads();
+    return requestApi(action, payload).finally(invalidateReads);
+  }
+  const key = action + ':' + JSON.stringify(payload);
+  const cached = cachedReads.get(key);
+  if (cached && cached.until > Date.now()) return Promise.resolve(cached.data);
+  cachedReads.delete(key);
+  if (pendingReads.has(key)) return pendingReads.get(key);
+
+  const generation = readGeneration;
+  const pending = requestApi(action, payload).then(data => {
+    if (generation === readGeneration && cachedActions.has(action)) {
+      if (cachedReads.size >= 16) cachedReads.delete(cachedReads.keys().next().value);
+      cachedReads.set(key, { data, until: Date.now() + 12000 });
+    }
+    return data;
+  }).finally(() => {
+    if (pendingReads.get(key) === pending) pendingReads.delete(key);
+  });
+  pendingReads.set(key, pending);
+  return pending;
+}
+
+async function requestApi(action, payload) {
   if (!tg?.initData) throw new Error('Откройте «Кабинет» через меню чата с ботом.');
   if (!API_URL) throw new Error('В Mini App ещё не задан адрес Apps Script.');
+  const controller = readActions.has(action) ? new AbortController() : null;
+  const timeout = controller && setTimeout(() => controller.abort(), 15000);
   progress.hidden = false;
   state.requests++;
   try {
     const response = await fetch(API_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, initData: tg.initData, payload })
+      body: JSON.stringify({ action, initData: tg.initData, payload, bootstrap: !state.boot && action !== 'bootstrap' }),
+      signal: controller?.signal
     });
     if (!response.ok) throw new Error('Сервер недоступен. Проверьте развёртывание Apps Script.');
     const result = await response.json();
     if (!result.ok) throw new Error(result.error);
+    if (!state.boot) {
+      state.boot = action === 'bootstrap' ? result.data : result.bootstrap;
+      if (!state.boot && action !== 'bootstrap') await api('bootstrap');
+    }
     return result.data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('Сервер отвечает слишком долго. Попробуйте ещё раз.');
+    throw error;
   } finally {
+    if (timeout) clearTimeout(timeout);
     if (!--state.requests) progress.hidden = true;
   }
 }
+
 function go(target) {
   haptic();
-  if (location.hash === '#' + target) render();
-  else location.hash = target;
+  if (route().join('/') === target) {
+    invalidateReads();
+    render();
+  } else {
+    location.hash = target;
+  }
 }
 function route() {
   const start = tg?.initDataUnsafe?.start_param;
@@ -135,28 +189,35 @@ function formActions(form, save, label = 'Сохранить') {
 function displayNav(id) {
   const active = id.startsWith('profi') ? 'profi' : id.startsWith('client') ? 'clients'
     : id.startsWith('lesson') ? 'week' : tabs.some(([key]) => key === id) ? id : 'more';
-  navigation.replaceChildren(...tabs.map(([key, title, icon]) => {
-    const item = button(title, () => go(key));
-    item.prepend(el('span', icon, 'nav-icon'));
-    if (key === active) item.setAttribute('aria-current', 'page');
-    return item;
-  }));
+  if (!navigation.childElementCount) {
+    navigation.append(...tabs.map(([key, title, icon]) => {
+      const item = button(title, () => go(key));
+      item.dataset.tab = key;
+      item.prepend(el('span', icon, 'nav-icon'));
+      return item;
+    }));
+  }
+  for (const item of navigation.children) {
+    if (item.dataset.tab === active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
   if (tabs.some(([key]) => key === id)) tg?.BackButton?.hide();
   else tg?.BackButton?.show();
 }
 async function render() {
   const request = ++activeRender;
   const [id, ...params] = route();
-  state.route = id;
+  if (state.boot) displayNav(id);
   setMainButton(null);
   header.replaceChildren(el('h1', titles[id] || 'Кабинет тренера'));
   screen.replaceChildren(notice('Загрузка…'));
   try {
-    state.boot ||= await api('bootstrap');
+    const view = screens[id];
+    if (!state.boot && (needsBootstrap.has(id) || !view)) await api('bootstrap');
     if (request !== activeRender) return;
-    displayNav(id);
-    const output = await (screens[id] || (() => notice('Записей пока нет.')))(...params);
+    const output = view ? await view(...params) : notice('Записей пока нет.');
     if (request === activeRender) {
+      displayNav(id);
       screen.replaceChildren(output);
       const form = screen.querySelector('form[data-main-button]');
       if (form && tg?.initData) setMainButton(() => form.requestSubmit(), form.dataset.mainButton);
@@ -202,6 +263,10 @@ function applyTheme() {
 }
 applyTheme();
 tg?.onEvent?.('themeChanged', applyTheme);
+tg?.onEvent?.('activated', invalidateReads);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) invalidateReads();
+});
 tg?.ready();
 tg?.expand();
 tg?.BackButton?.onClick(() => {

@@ -55,6 +55,6 @@ async function clientProgress(client, tab) {
     () => go('client/' + client.id + (tab === id ? '' : '/' + id)), id === tab ? 'primary' : '')));
   if (!tab) return group('stack', tabs, nextPlan(client));
   if (tab === 'money') return group('stack', tabs, clientMoney(client));
-  const data = await api('progress.get', { id: client.id, tab });
+  const data = client.progress || await api('progress.get', { id: client.id, tab });
   return group('stack', tabs, tab === 'elements' ? elementRows(client, data) : historyRows(data));
 }
