@@ -12,13 +12,23 @@ const titles = Object.fromEntries([...tabs.map(([id, label]) => [id, label]), ['
 const screens = {};
 const state = { boot: null, requests: 0 };
 const cachedActions = new Set(['week.get', 'day.get', 'clients.list', 'rinks.list', 'rinks.get', 'profi.list', 'lessons.options', 'money.report']);
-const readActions = new Set([...cachedActions, 'bootstrap', 'clients.get', 'lessons.get', 'lessons.check',
+const readActions = new Set([...cachedActions, 'bootstrap', 'navigation.get', 'clients.get', 'lessons.get', 'lessons.check',
   'debts.get', 'travel.get', 'profi.get', 'progress.get']);
+const navigationInputs = new Map([
+  ...['week.get', 'day.get', 'clients.list', 'profi.list', 'rinks.list', 'lessons.options'].map(action => [action, '{}']),
+  ['money.report', '{"period":"month"}']
+]);
+const navigationFreshFor = 25000;
+const navigationReuseFor = 180000;
 const needsBootstrap = new Set(['more', 'settings', 'client-new', 'profi-new', 'expense']);
 const cachedReads = new Map();
 const pendingReads = new Map();
 let readGeneration = 0;
+let navigationSnapshot;
+let pendingNavigation;
+let navigationUnavailable = false;
 let activeRender = 0;
+let renderedRoute = '';
 let mainHandler;
 
 function el(tag, value, className) {
@@ -84,6 +94,57 @@ function invalidateReads() {
   readGeneration++;
   cachedReads.clear();
   pendingReads.clear();
+  navigationSnapshot = null;
+  pendingNavigation = null;
+}
+
+function resumeReads() {
+  cachedReads.clear();
+  if (navigationSnapshot) navigationSnapshot.freshUntil = 0;
+}
+
+function loadNavigation(quiet = false) {
+  if (pendingNavigation) return pendingNavigation;
+  const generation = readGeneration;
+  const request = requestApi('navigation.get', {}, quiet).then(data => {
+    if (generation !== readGeneration) return null;
+    const loadedAt = Date.now();
+    navigationSnapshot = { data, loadedAt, freshUntil: loadedAt + navigationFreshFor };
+    if (state.boot && data?.['week.get']?.today) state.boot.today = data['week.get'].today;
+    return data;
+  }).finally(() => {
+    if (pendingNavigation === request) pendingNavigation = null;
+  });
+  pendingNavigation = request;
+  return request;
+}
+
+function primaryRead(action, payload) {
+  const previous = navigationSnapshot;
+  const stored = previous?.data?.[action];
+  const now = Date.now();
+  if (stored !== undefined && now - previous.loadedAt < navigationReuseFor) {
+    if (now >= previous.freshUntil) {
+      const target = route().join('/');
+      const rendering = activeRender;
+      loadNavigation(true).then(data => {
+        const next = data?.[action];
+        if (next === undefined || action === 'lessons.options' || rendering !== activeRender ||
+            target !== renderedRoute || target !== route().join('/')) return;
+        const focused = document.activeElement;
+        if (focused?.matches('input, select, textarea') && screen.contains(focused)) return;
+        if (JSON.stringify(next) !== JSON.stringify(stored)) render({ keepContent: true });
+      }).catch(() => {});
+    }
+    return Promise.resolve(stored);
+  }
+  return loadNavigation().then(data => (
+    data?.[action] === undefined ? readApi(action, payload) : data[action]
+  ), error => {
+    if (!['Действие недоступно.', 'Не удалось выполнить запрос. Попробуйте повторить.'].includes(error.message)) throw error;
+    navigationUnavailable = true;
+    return readApi(action, payload);
+  });
 }
 
 function api(action, payload = {}) {
@@ -91,6 +152,13 @@ function api(action, payload = {}) {
     invalidateReads();
     return requestApi(action, payload).finally(invalidateReads);
   }
+  const defaults = navigationInputs.get(action);
+  const currentMonth = action === 'money.report' && payload.period === 'month' && payload.date === state.boot?.today;
+  if (!navigationUnavailable && defaults && (currentMonth || defaults === JSON.stringify(payload))) return primaryRead(action, payload);
+  return readApi(action, payload);
+}
+
+function readApi(action, payload) {
   const key = action + ':' + JSON.stringify(payload);
   const cached = cachedReads.get(key);
   if (cached && cached.until > Date.now()) return Promise.resolve(cached.data);
@@ -111,13 +179,15 @@ function api(action, payload = {}) {
   return pending;
 }
 
-async function requestApi(action, payload) {
+async function requestApi(action, payload, quiet = false) {
   if (!tg?.initData) throw new Error('Откройте «Кабинет» через меню чата с ботом.');
   if (!API_URL) throw new Error('В Mini App ещё не задан адрес Apps Script.');
   const controller = readActions.has(action) ? new AbortController() : null;
   const timeout = controller && setTimeout(() => controller.abort(), 15000);
-  progress.hidden = false;
-  state.requests++;
+  if (!quiet) {
+    progress.hidden = false;
+    state.requests++;
+  }
   try {
     const response = await fetch(API_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -137,7 +207,7 @@ async function requestApi(action, payload) {
     throw error;
   } finally {
     if (timeout) clearTimeout(timeout);
-    if (!--state.requests) progress.hidden = true;
+    if (!quiet && !--state.requests) progress.hidden = true;
   }
 }
 
@@ -204,13 +274,19 @@ function displayNav(id) {
   if (tabs.some(([key]) => key === id)) tg?.BackButton?.hide();
   else tg?.BackButton?.show();
 }
-async function render() {
+async function render({ keepContent = false } = {}) {
   const request = ++activeRender;
   const [id, ...params] = route();
+  const oldWeek = keepContent ? screen.querySelector('.week-scroll') : null;
+  const position = oldWeek ? { left: oldWeek.scrollLeft, top: oldWeek.scrollTop } : null;
+  const search = keepContent ? screen.querySelector('input[name=query]')?.value : null;
+  const top = keepContent ? window.scrollY : null;
   if (state.boot) displayNav(id);
   setMainButton(null);
-  header.replaceChildren(el('h1', titles[id] || 'Кабинет тренера'));
-  screen.replaceChildren(notice('Загрузка…'));
+  if (!keepContent) {
+    header.replaceChildren(el('h1', titles[id] || 'Кабинет тренера'));
+    screen.replaceChildren(notice('Загрузка…'));
+  }
   try {
     const view = screens[id];
     if (!state.boot && (needsBootstrap.has(id) || !view)) await api('bootstrap');
@@ -219,11 +295,25 @@ async function render() {
     if (request === activeRender) {
       displayNav(id);
       screen.replaceChildren(output);
+      renderedRoute = [id, ...params].join('/');
+      if (keepContent) {
+        const field = screen.querySelector('input[name=query]');
+        if (search && field) {
+          field.value = search;
+          field.dispatchEvent(new Event('input'));
+        }
+        requestAnimationFrame(() => {
+          if (request !== activeRender) return;
+          const week = position && screen.querySelector('.week-scroll');
+          if (week) week.scrollTo(position.left, position.top);
+          window.scrollTo(0, top);
+        });
+      }
       const form = screen.querySelector('form[data-main-button]');
       if (form && tg?.initData) setMainButton(() => form.requestSubmit(), form.dataset.mainButton);
     }
   } catch (error) {
-    if (request === activeRender) screen.replaceChildren(notice(error.message, render));
+    if (request === activeRender && !keepContent) screen.replaceChildren(notice(error.message, render));
   }
 }
 const settingsLabels = {
@@ -263,9 +353,9 @@ function applyTheme() {
 }
 applyTheme();
 tg?.onEvent?.('themeChanged', applyTheme);
-tg?.onEvent?.('activated', invalidateReads);
+tg?.onEvent?.('activated', resumeReads);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) invalidateReads();
+  if (!document.hidden) resumeReads();
 });
 tg?.ready();
 tg?.expand();
